@@ -122,7 +122,7 @@ beta_mass_diff = 0.01*dt
 numSteps = int(Tfinal/dt)
 
 
-outDirName = os.path.join(os.getcwd(), f"dt{dt:.1g}_penaltyParam{penaltyParameter}")
+outDirName = os.path.join(os.getcwd(), f"fullyExplicit_dt{dt:.1g}_penaltyParam{penaltyParameter}")
 os.makedirs(outDirName, exist_ok=True)
 
 
@@ -188,14 +188,12 @@ bcVel = [
 #%% Bilinear and linear forms
 
 tentVelBilinForm = ufl.dot(velTrialFn, velTestFn)*ufl.dx \
-    + dt*nu*ufl.inner(ufl.grad(velTrialFn), ufl.grad(velTestFn))*ufl.dx \
+    
 
 tentVelLinForm = ufl.dot(vel_n, velTestFn)*ufl.dx \
-    - dt*ufl.dot(
-        ufl.dot(vel_n, ufl.nabla_grad(vel_n)),
-        velTestFn
-    )*ufl.dx \
+    - dt*ufl.dot(ufl.dot(vel_n, ufl.nabla_grad(vel_n)), velTestFn)*ufl.dx \
     - dt*phi_n*ufl.dot(ufl.grad(mu_n), velTestFn)*ufl.dx \
+    - dt*nu*ufl.inner(ufl.grad(vel_n), ufl.grad(velTestFn))*ufl.dx \
     - dt*penaltyParameter*ufl.div(vel_n)*ufl.div(velTestFn)*ufl.dx
 
 # Increment only: phi_n is added back after the lumped-mass division.
