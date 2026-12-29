@@ -27,6 +27,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser()
 
     parser.add_argument("--penaltyParameter", type=float, default=1.0)
+    parser.add_argument("--thetaDeg", type=int, default=30.0)
 
     return parser.parse_args()
 
@@ -34,12 +35,12 @@ def parse_arguments():
 args = parse_arguments() 
 
 penaltyParameter = args.penaltyParameter
+theta_deg = float(args.thetaDeg)
 R0 = 2
-A = 0.5
+A = 1.5
 kappa = 0.02
 interfaceThickness = np.sqrt(kappa/A)
 M_tilde = 1
-theta_deg = 30
 theta = theta_deg * np.pi / 180
 nu = 0.1
 
