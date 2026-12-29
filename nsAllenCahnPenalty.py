@@ -80,7 +80,7 @@ else:
 
 # Re-adapt the mesh to the moving interface every adaptEvery steps.
 # Set to zero for a static mesh.
-adaptEvery = 1000
+adaptEvery = 0#1000
 outEvery = 1001
 
 
@@ -117,25 +117,27 @@ def adapt_to_interface(phi, functions):
 
 def build_p2_triangle_lumped_mass():
     """
-    P2 triangular lumped velocity mass.
+    Assemble the P2 triangular lumped velocity mass using
+    PETSc global DOF indices.
 
-    Six scalar P2 nodes per triangle, with two velocity
-    components per node.
-
-    Each component receives area(K)/6 at each local node.
+    Contributions from different MPI ranks are accumulated
+    by PETSc during vector assembly.
     """
     lump = velFnSpace.zero.copy(name="vel_lumped_mass")
-
-    # PETSc vector: one entry per scalar velocity DOF.
     lump_vec = lump.as_petsc
-    lump_array = lump_vec.getArray()
 
-    lump_array[:] = 0.0
+    # Clear the global vector.
+    lump_vec.set(0.0)
 
     mapper = velFnSpace.mapper()
 
     for element in mesh.elements:
-        dofs = np.asarray(mapper(element), dtype=np.int64)
+
+        # These are global DOF indices, not local array indices.
+        dofs = np.asarray(
+            mapper(element),
+            dtype=PETSc.IntType
+        )
 
         if len(dofs) != 12:
             raise RuntimeError(
@@ -143,18 +145,32 @@ def build_p2_triangle_lumped_mass():
                 f"received {len(dofs)}"
             )
 
+        if np.any(dofs < 0) or np.any(dofs >= lump_vec.getSize()):
+            raise RuntimeError(
+                f"Invalid global DOF indices: "
+                f"min={dofs.min()}, max={dofs.max()}, "
+                f"global size={lump_vec.getSize()}"
+            )
+
         area = float(element.geometry.volume)
         contribution = area / 6.0
 
-        # Mapper ordering: six nodes, two components per node.
-        for dof in dofs:
-            if dof < 0 or dof >= lump_array.size:
-                raise RuntimeError(
-                    f"Mapper index {dof} outside local PETSc array "
-                    f"of size {lump_array.size}"
-                )
+        values = np.full(
+            12,
+            contribution,
+            dtype=PETSc.ScalarType
+        )
 
-            lump_array[dof] += contribution
+        # Add contributions, including those belonging to other ranks.
+        lump_vec.setValues(
+            dofs,
+            values,
+            addv=PETSc.InsertMode.ADD_VALUES
+        )
+
+    # Complete the distributed additive assembly.
+    lump_vec.assemblyBegin()
+    lump_vec.assemblyEnd()
 
     return lump
 
@@ -534,7 +550,7 @@ for n in range(numSteps):
 
     t += dt
 
-    if n % 100 == 0:
+    if n % 500 == 0:
         phi_max = comm.max(float(np.max(np.abs(phi_n.as_numpy))))
         mu_max = comm.max(float(np.max(np.abs(mu_n.as_numpy))))
 
@@ -580,7 +596,7 @@ for n in range(numSteps):
     rhs_max = float(np.max(np.abs(rhs_array)))
     rhs_finite = bool(np.all(np.isfinite(rhs_array)))
 
-    if n % 100 == 0:
+    if n % 500 == 0:
         if comm.rank == 0:
             print(
                 f"step={n}: momentum RHS max={rhs_max:.6e}, "
@@ -588,14 +604,12 @@ for n in range(numSteps):
                 flush=True
             )
 
-    solve_velocity_lumped()
-
     u_array = vel_nP1.as_petsc.getArray(readonly=True)
 
     u_max_local = float(np.max(np.abs(u_array)))
     u_max = comm.max(u_max_local)
 
-    if n % 100 == 0:
+    if n % 500 == 0:
         if comm.rank == 0:
             print(
                 f"step={n}: max|u|={u_max:.6e}",
