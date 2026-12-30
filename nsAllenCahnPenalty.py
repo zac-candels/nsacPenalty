@@ -52,7 +52,7 @@ xc, yc = L_x / 2, R0 - 0.6 * R0
 
 useAMR = True
 if useAMR:
-    Nx, Ny, maxLevel = 30, 10, 4
+    Nx, Ny, maxLevel = 20, 5, 6
 else:
     Nx, Ny, maxLevel = 120, 40, 0
 
@@ -200,8 +200,11 @@ if maxLevel > 0:
         adapt_to_interface(phi_t, [phi_t])
         phi_t.interpolate(phi_init(xt))
 
-dt = dtFactor * h / 2**3 / penaltyParameter if useAMR \
-    else dtFactor / penaltyParameter
+if useAMR:
+    area_min = (L_x / Nx) * (L_y / Ny) / 2 / 2**maxLevel
+    dt = 0.06 * area_min / (penaltyParameter + nu)     # 0.03 * h**2 / (lambda + nu)
+else:
+    dtFactor / penaltyParameter
 numSteps = int(Tfinal / dt)
 
 
@@ -297,7 +300,7 @@ phi_mass = build_lumped_masses()
 
 outDirName = os.path.join(
     os.getcwd(),
-    f"dt{dtFactor:.1g}_adaptEvery{adaptEvery}Steps_refinementLevel{maxLevel}_penaltyParam{penaltyParameter}")
+    f"testAutoAdapt_dt{dt:.1g}_adaptEvery{adaptEvery}Steps_refinementLevel{maxLevel}_penaltyParam{penaltyParameter}")
 os.makedirs(outDirName, exist_ok=True)
 
 if comm.rank == 0:
@@ -307,7 +310,8 @@ if comm.rank == 0:
 #%% Time marching
 
 t = 0.0
-
+travel = 0.0
+lastAdapt = 0
 for n in range(numSteps):
 
     t += dt
@@ -335,10 +339,18 @@ for n in range(numSteps):
     if n % checkEvery == 0:
         check_finite(n)
 
-    if adaptEvery and n % adaptEvery == 0:
+    U = vel_n.as_petsc.getArray(readonly=True)
+    umax = comm.max(float(np.abs(U).max(initial=0.0)))
+    travel += np.sqrt(2)*umax * dt # upper distance on distance moved by interface
+
+    if n == 0 or travel > 0.1 or n - lastAdapt >= 1000:
         adapt_to_interface(phi_n, all_fns)
         sync(vel_n)
         phi_mass = build_lumped_masses()
+        travel = 0.0
+        lastAdapt = n
+        if comm.rank == 0:
+            print("Refinement event")
 
     if n % outEvery == 0:
         vel3.interpolate(ufl.as_vector([vel_n[0], vel_n[1], 0]))
