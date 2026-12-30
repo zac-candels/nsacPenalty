@@ -38,6 +38,7 @@ penaltyParameter = args.penaltyParameter
 if penaltyParameter <= 0:
     raise ValueError("penaltyParameter must be positive.")
 
+thetaDeg = args.thetaDeg
 theta = args.thetaDeg * np.pi / 180
 R0 = 2
 A = 1.5
@@ -301,7 +302,7 @@ phi_mass = build_lumped_masses()
 
 outDirName = os.path.join(
     os.getcwd(),
-    f"CA{int(theta)}")
+    f"CA{thetaDeg}")
 os.makedirs(outDirName, exist_ok=True)
 
 if comm.rank == 0:
