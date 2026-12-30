@@ -49,7 +49,7 @@ M_tilde = 1
 nu = 0.1
 beta_mass_diff = 0.01
 
-L_x, L_y = 12, 4
+L_x, L_y = 16, 4
 xc, yc = L_x / 2, R0 - 0.6 * R0
 
 useAMR = True
@@ -302,7 +302,7 @@ phi_mass = build_lumped_masses()
 
 outDirName = os.path.join(
     os.getcwd(),
-    f"CA{thetaDeg}")
+    f"CA{thetaDeg}_largeDt")
 os.makedirs(outDirName, exist_ok=True)
 
 if comm.rank == 0:

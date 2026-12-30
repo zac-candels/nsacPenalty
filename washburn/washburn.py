@@ -1,5 +1,5 @@
 """
-2D capillary rise: Allen-Cahn phase field + penalty Navier-Stokes
+2D capillary rise between two plates: Allen-Cahn phase field + penalty Navier-Stokes
 with DUNE-FEM, advanced explicitly.
 
 Velocity uses P2 elements (PETSc storage) with a lumped mass of area/6 per
@@ -7,8 +7,8 @@ node. phi and mu use a P1 lumped mass. Pressure is implicit in the penalty
 term, p = -penaltyParameter * div(u).
 
 Run:
-    python nsAllenCahnPenalty.py
-    mpirun -np N python nsAllenCahnPenalty.py
+    python capillaryRise.py
+    mpirun -np N python capillaryRise.py
 """
 
 import argparse
@@ -16,10 +16,10 @@ import os
 
 os.environ["DUNE_LOG_LEVEL"] = "ERROR"
 
-import numpy as np
 import gmsh
-from mpi4py import MPI
+import numpy as np
 import ufl
+from mpi4py import MPI
 import dune
 import dune.fem
 import dune.grid
@@ -34,47 +34,39 @@ from petsc4py import PETSc
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--penaltyParameter", type=float, default=1.0)
-parser.add_argument("--thetaDeg", type=float, default=60.0,
-                    help="Contact angle (degrees) on the inner capillary faces.")
+parser.add_argument("--thetaTubeDeg", type=float, default=60.0)
+parser.add_argument("--thetaOutDeg", type=float, default=90.0)
 args = parser.parse_args()
 
 penaltyParameter = args.penaltyParameter
 if penaltyParameter <= 0:
     raise ValueError("penaltyParameter must be positive.")
 
-thetaTube = args.thetaDeg * np.pi / 180
-thetaOut = np.pi / 2
-cosThetaTube = np.cos(thetaTube)
-cosThetaOut = np.cos(thetaOut)
-A = 0.15
-kappa = 0.002
+# Contact angles, measured through the liquid (phi = +1)
+cos_theta_tube = np.cos(np.radians(args.thetaTubeDeg))
+cos_theta_out = np.cos(np.radians(args.thetaOutDeg))
+A = 1.5
+kappa = 0.02
 interfaceThickness = np.sqrt(kappa / A)
-M_tilde = 1
+M_tilde = 10
 nu = 0.1
 beta_mass_diff = 0.01
 
-L_x, L_y = 10.0, 10.0
-liquid_level = L_y / 4
+# Geometry: box with a capillary tube (two solid plates)
+L_x, L_y = 10, 10
+liquid_level = L_y / 4          # initial free-surface height
 tube_xc = L_x / 2
-tube_gap = 1.5
-tube_wall = 0.3
-tube_y0 = 0.6
-tube_y1 = 8.0
-mesh_h = 4.0
-x_left = tube_xc - tube_gap / 2 - tube_wall
-x_right = tube_xc + tube_gap / 2
-assert tube_y0 < liquid_level < tube_y1
+tube_gap = 1.5                  # inner width of the capillary
+tube_wall = 0.3                 # plate thickness
+tube_y0, tube_y1 = 0.6, 8       # bottom and top ends of the tube
+assert tube_y0 < liquid_level < tube_y1, "tube must be partially immersed"
 
-useAMR = True
-if useAMR:
-    Nx, Ny, maxLevel = 20, 5, 8
-else:
-    Nx, Ny, maxLevel = 120, 40, 0
+mesh_h = 2                    # coarse mesh size
+maxLevel = 8                    # bisection levels at the interface
 
 Tfinal = 1500
-dtFactor = 0.005
 
-adaptEvery = 2000   # set to 0 for a static mesh
+adaptEvery = 1000   # set to 0 for a static mesh
 outEvery = 1001     # progress line and VTK output
 checkEvery = 100    # non-finite check
 
@@ -90,9 +82,33 @@ def sync(df):
 
 
 def phi_init(xx):
-    """Initially liquid below a flat free surface at liquid_level."""
-    return ufl.tanh(
-        (liquid_level - xx[1]) / (ufl.sqrt(2) * interfaceThickness))
+    """Flat liquid surface with the equilibrium tanh profile."""
+    return ufl.tanh((liquid_level - xx[1]) / (ufl.sqrt(2) * interfaceThickness))
+
+
+def make_mesh_file(fname):
+    """Box with the two plates removed, meshed with gmsh."""
+    gmsh.initialize()
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.add("capillary")
+    occ = gmsh.model.occ
+
+    box = occ.addRectangle(0.0, 0.0, 0.0, L_x, L_y)
+    plates = [
+        (2, occ.addRectangle(x0, tube_y0, 0.0, tube_wall, tube_y1 - tube_y0))
+        for x0 in (tube_xc - tube_gap / 2 - tube_wall, tube_xc + tube_gap / 2)]
+    out, _ = occ.cut([(2, box)], plates)
+    occ.synchronize()
+    gmsh.model.addPhysicalGroup(2, [tag for dim, tag in out if dim == 2], 1)
+
+    gmsh.option.setNumber("Mesh.MeshSizeMax", mesh_h)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", 0.5 * mesh_h)
+    gmsh.option.setNumber("Mesh.Algorithm", 6)
+    gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)   # format read by DUNE
+    gmsh.option.setNumber("Mesh.Binary", 0)
+    gmsh.model.mesh.generate(2)
+    gmsh.write(fname)
+    gmsh.finalize()
 
 
 def adapt_to_interface(phi, functions):
@@ -123,7 +139,7 @@ def dune_to_petsc_local():
         b = fp.as_petsc.getArray(readonly=True).copy()
 
     def keys(v):
-        return [tuple(p) for p in np.round(v.reshape(-1, 2), 10)]
+        return [tuple(p) for p in np.round(v.reshape(-1, 2), 8)]
 
     where = {k: i for i, k in enumerate(keys(b))}
     node = np.array([where[k] for k in keys(a)])
@@ -169,79 +185,55 @@ def check_finite(step):
 
 
 def meniscus_height():
-    """Highest positive-phi degree of freedom in the capillary core."""
+    """Highest liquid DOF near the tube centre line."""
     xs = phiFnSpace.interpolate(x[0], name="x_dof").as_numpy
     ys = phiFnSpace.interpolate(x[1], name="y_dof").as_numpy
     liquid = ((np.abs(xs - tube_xc) < tube_gap / 4)
               & (ys > tube_y0) & (phi_n.as_numpy > 0))
-    local_max = float(ys[liquid].max()) if np.any(liquid) else -np.inf
-    return comm.max(local_max)
+    return comm.max(float(ys[liquid].max()) if liquid.any() else -np.inf)
 
 
-#%% Mesh: 10x10 box with the two capillary plates removed
+#%% Mesh
 
-def make_mesh_file(fname):
-    gmsh.initialize()
-    gmsh.option.setNumber("General.Terminal", 0)
-    gmsh.model.add("capillary")
-    occ = gmsh.model.occ
+outDirName = os.path.join(
+    os.getcwd(), f"capillaryRise_penaltyParam{penaltyParameter}")
+os.makedirs(outDirName, exist_ok=True)
 
-    box = occ.addRectangle(0.0, 0.0, 0.0, L_x, L_y)
-    plate_l = occ.addRectangle(
-        x_left, tube_y0, 0.0, tube_wall, tube_y1 - tube_y0)
-    plate_r = occ.addRectangle(
-        x_right, tube_y0, 0.0, tube_wall, tube_y1 - tube_y0)
-    out, _ = occ.cut([(2, box)], [(2, plate_l), (2, plate_r)])
-    occ.synchronize()
-
-    surfaces = [tag for dim, tag in out if dim == 2]
-    gmsh.model.addPhysicalGroup(2, surfaces, 1)
-    gmsh.option.setNumber("Mesh.MeshSizeMax", mesh_h)
-    gmsh.option.setNumber("Mesh.MeshSizeMin", 0.5 * mesh_h)
-    gmsh.option.setNumber("Mesh.Algorithm", 6)
-    gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
-    gmsh.option.setNumber("Mesh.Binary", 0)
-    gmsh.model.mesh.generate(2)
-    gmsh.write(fname)
-    gmsh.finalize()
-
-
-mesh_dir = os.path.join(os.getcwd(), "capillary_mesh")
-os.makedirs(mesh_dir, exist_ok=True)
-mshFile = os.path.join(mesh_dir, "capillary.msh")
+mshFile = os.path.join(outDirName, "capillary.msh")
 if comm.rank == 0:
     make_mesh_file(mshFile)
 MPI.COMM_WORLD.Barrier()
 
 mesh = dune.fem.view.adaptiveLeafGridView(
-    dune.alugrid.aluConformGrid((reader.gmsh, mshFile), dimgrid=2, lbMethod=9))
+    dune.alugrid.aluConformGrid(
+        (reader.gmsh, mshFile), dimgrid=2, lbMethod=9))
 mesh.hierarchicalGrid.loadBalance()
 
-h = np.inf
-min_element_area = np.inf
+# Smallest altitude of the coarse triangles (controls the stable time step).
+altitude = np.inf
 for element in mesh.elements:
     corners = np.asarray(element.geometry.corners)
-    h = min(h, max(np.linalg.norm(a - b)
-                   for i, a in enumerate(corners)
-                   for b in corners[i + 1:]))
-    min_element_area = min(min_element_area, element.geometry.volume)
-h = comm.min(float(h))
-min_element_area = comm.min(float(min_element_area))
+    longest = max(np.linalg.norm(a - b)
+                  for i, a in enumerate(corners)
+                  for b in corners[i + 1:])
+    altitude = min(altitude, 2 * element.geometry.volume / longest)
+altitude = comm.min(float(altitude))
 
+# Pre-refine around the initial interface.
 if maxLevel > 0:
     tmpSpace = dune.fem.space.lagrange(mesh, order=1)
     xt = ufl.SpatialCoordinate(tmpSpace)
     phi_t = tmpSpace.interpolate(phi_init(xt), name="phi_t")
+
     for _ in range(maxLevel):
         adapt_to_interface(phi_t, [phi_t])
         phi_t.interpolate(phi_init(xt))
 
-if useAMR:
-    area_min = min_element_area / 2**maxLevel
-    dt = 0.06 * area_min / (penaltyParameter + nu)
-else:
-    dt = dtFactor * h**2 / penaltyParameter
+# Two bisection levels halve the element size.
+altitude_fine = altitude / 2**(maxLevel / 2)
+dt = 0.06 * altitude_fine**2 / (penaltyParameter + nu)
 numSteps = int(Tfinal / dt)
+
 
 #%% Function spaces and discrete functions
 
@@ -273,37 +265,18 @@ mass_init = dune.fem.integrate((phi_n + 1) / 2)
 mass_diff = dune.ufl.Constant(1e-9)
 
 
-#%% Boundary conditions (no-slip on the box and capillary solid walls)
+#%% Boundary conditions
 
-zeroVelocity = ufl.as_vector([0.0, 0.0])
-tol = 1e-8
-on_outer_wall = ufl.Or(
-    ufl.Or(x[0] <= tol, L_x - x[0] <= tol),
-    ufl.Or(x[1] <= tol, L_y - x[1] <= tol))
-on_plate_wall = ufl.Or(
-    ufl.Or(
-        ufl.And(abs(x[0] - x_left) <= tol,
-                ufl.And(x[1] >= tube_y0 - tol, x[1] <= tube_y1 + tol)),
-        ufl.And(abs(x[0] - (x_left + tube_wall)) <= tol,
-                ufl.And(x[1] >= tube_y0 - tol, x[1] <= tube_y1 + tol))),
-    ufl.Or(
-        ufl.And(abs(x[0] - x_right) <= tol,
-                ufl.And(x[1] >= tube_y0 - tol, x[1] <= tube_y1 + tol)),
-        ufl.And(abs(x[0] - (x_right + tube_wall)) <= tol,
-                ufl.And(x[1] >= tube_y0 - tol, x[1] <= tube_y1 + tol))))
-on_plate_ends = ufl.Or(
-    ufl.And(x[1] <= tube_y0 + tol,
-            ufl.And(x[0] >= x_left - tol, x[0] <= x_left + tube_wall + tol)),
-    ufl.And(x[1] >= tube_y1 - tol,
-            ufl.And(x[0] >= x_left - tol, x[0] <= x_left + tube_wall + tol)))
-on_plate_ends = ufl.Or(on_plate_ends, ufl.Or(
-    ufl.And(x[1] <= tube_y0 + tol,
-            ufl.And(x[0] >= x_right - tol, x[0] <= x_right + tube_wall + tol)),
-    ufl.And(x[1] >= tube_y1 - tol,
-            ufl.And(x[0] >= x_right - tol, x[0] <= x_right + tube_wall + tol))))
-bcVel = [DirichletBC(
-    velFnSpace, zeroVelocity,
-    ufl.Or(on_outer_wall, ufl.Or(on_plate_wall, on_plate_ends)))]
+# No-slip on the whole boundary: box walls and plates.
+bcVel = [DirichletBC(velFnSpace, ufl.as_vector([0.0, 0.0]))]
+
+# Contact angle: one value on the inner faces of the tube, another elsewhere.
+inside_tube = ufl.conditional(
+    ufl.And(abs(x[0] - tube_xc) < tube_gap / 2 + 1e-8,
+            ufl.And(x[1] > tube_y0 - 1e-8, x[1] < tube_y1 + 1e-8)),
+    1.0, 0.0)
+cos_theta_wall = (inside_tube * cos_theta_tube
+                  + (1.0 - inside_tube) * cos_theta_out)
 
 
 #%% Right-hand side forms
@@ -326,14 +299,7 @@ AC_form = (
     * ufl.dot(vel_n, ufl.grad(phi_n)) * ufl.dx
 )
 
-# Spatially varying wetting: thetaTube on inner capillary faces and
-# 90 degrees elsewhere. The term is integrated over all solid boundaries.
-inside_tube_wall = ufl.conditional(
-    ufl.And(abs(x[0] - tube_xc) < tube_gap / 2 + tol,
-            ufl.And(x[1] > tube_y0 - tol, x[1] < tube_y1 + tol)),
-    1.0, 0.0)
-cos_theta_wall = (inside_tube_wall * cosThetaTube
-                  + (1.0 - inside_tube_wall) * cosThetaOut)
+# Chemical potential, with the contact-angle term on all solid boundaries.
 mu_form = (
     A * phi_n * (phi_n**2 - 1) * phiTestFn * ufl.dx
     + kappa * ufl.dot(ufl.grad(phi_n), ufl.grad(phiTestFn)) * ufl.dx
@@ -362,11 +328,6 @@ all_fns = [vel_n, phi_n, mu_n, zeroVelFn, zeroFn,
 
 phi_mass = build_lumped_masses()
 
-outDirName = os.path.join(
-    os.getcwd(),
-    f"capillary_dt{dt:.1g}_adaptEvery{adaptEvery}Steps_refinementLevel{maxLevel}_penaltyParam{penaltyParameter}")
-os.makedirs(outDirName, exist_ok=True)
-
 if comm.rank == 0:
     print(f"dt = {dt}, steps = {numSteps}, ranks = {comm.size}", flush=True)
 
@@ -374,8 +335,7 @@ if comm.rank == 0:
 #%% Time marching
 
 t = 0.0
-travel = 0.0
-lastAdapt = 0
+
 for n in range(numSteps):
 
     t += dt
@@ -397,24 +357,26 @@ for n in range(numSteps):
     phi_n.as_numpy[:] += rhs_AC_fn.as_numpy / phi_mass
     mu_n.as_numpy[:] = rhs_Mu_fn.as_numpy / phi_mass
 
+    if n % 500 == 0:
+        xs = phiFnSpace.interpolate(x[0], name="xw").as_numpy
+        ys = phiFnSpace.interpolate(x[1], name="yw").as_numpy
+        wall = ((np.abs(np.abs(xs - tube_xc) - tube_gap/2) < 1e-6)
+                & (np.abs(ys - liquid_level) < 0.2))
+        mu_wall = comm.min(float(mu_n.as_numpy[wall].min(initial=np.inf)))
+        if comm.rank == 0:
+            print(f"t per 5000 steps = {5000*dt:.3f}, "
+                  f"min mu on inner walls = {mu_wall:.3e}", flush=True)
+
     mass_n = dune.fem.integrate((phi_n + 1) / 2)
     mass_diff.assign(float(mass_n - mass_init))
 
     if n % checkEvery == 0:
         check_finite(n)
 
-    U = vel_n.as_petsc.getArray(readonly=True)
-    umax = comm.max(float(np.abs(U).max(initial=0.0)))
-    travel += np.sqrt(2)*umax * dt # upper distance on distance moved by interface
-
-    if n == 0 or travel > 0.1 or n - lastAdapt >= 1000:
+    if adaptEvery and n % adaptEvery == 0:
         adapt_to_interface(phi_n, all_fns)
         sync(vel_n)
         phi_mass = build_lumped_masses()
-        travel = 0.0
-        lastAdapt = n
-        if comm.rank == 0:
-            print("Refinement event")
 
     if n % outEvery == 0:
         vel3.interpolate(ufl.as_vector([vel_n[0], vel_n[1], 0]))
@@ -423,14 +385,14 @@ for n in range(numSteps):
         vmax = comm.max(float(speed.max()))
         phimin = comm.min(float(phi_n.as_numpy.min()))
         phimax = comm.max(float(phi_n.as_numpy.max()))
-        h_meniscus = meniscus_height()
+        h_men = meniscus_height()
 
         if comm.rank == 0:
             print(
                 f"n={n} t={t:.4f} max|u|={vmax:.3e} "
                 f"mass_diff={mass_n - mass_init:.3e} "
                 f"phi=[{phimin:.3f},{phimax:.3f}] "
-                f"meniscus={h_meniscus:.4f}",
+                f"meniscus height={h_men:.4f}",
                 flush=True)
 
         mesh.writeVTK(os.path.join(outDirName, f"vel_{n:06d}"),
