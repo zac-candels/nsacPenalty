@@ -294,10 +294,11 @@ eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
 
 # Momentum increment (the mass term is added with the lumped diagonal).
 vel_form = (
-    -dt * ufl.dot(ufl.dot(vel_n, ufl.nabla_grad(vel_n)), velTestFn) * ufl.dx
-    - dt * phi_n/rho * ufl.dot(ufl.grad(mu_n), velTestFn) * ufl.dx
-    - dt * eta/rho * ufl.inner(ufl.grad(vel_n), ufl.grad(velTestFn)) * ufl.dx
-    - dt * penaltyParameter/rho * ufl.div(vel_n) * ufl.div(velTestFn) * ufl.dx 
+    -dt * rho * ufl.dot(ufl.dot(vel_n, ufl.nabla_grad(vel_n)), velTestFn) * ufl.dx
+    - dt * phi_n * ufl.dot(ufl.grad(mu_n), velTestFn) * ufl.dx
+    - dt * eta * ufl.inner(ufl.grad(vel_n) + ufl.grad(vel_n).T,
+                           ufl.grad(velTestFn)) * ufl.dx
+    - dt * penaltyParameter * ufl.div(vel_n) * ufl.div(velTestFn) * ufl.dx
 )
 
 # Phase-field increment.
@@ -363,7 +364,9 @@ for n in range(numSteps):
     rhs = rhsFnVel.as_petsc
     mass = velLumpFn.as_petsc
     velocity = vel_n.as_petsc
-    rhs.pointwiseDivide(rhs, mass)
+    rhoFn = velFnSpace.interpolate(ufl.as_vector([rho, rho]), name="rho")
+    rhs.pointwiseDivide(rhs, velLumpFn.as_petsc)
+    rhs.pointwiseDivide(rhs, rhoFn.as_petsc)
     velocity.axpy(1.0, rhs)
     sync(vel_n)
 
