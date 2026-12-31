@@ -50,19 +50,23 @@ kappa = 0.02
 interfaceThickness = np.sqrt(kappa / A)
 M_tilde = 10
 nu = 0.1
+eta_1 = 1
+eta_2 = eta_1/50
+rho_1 = 1
+rho_2 = rho_1/10
 beta_mass_diff = 0.01
 
 # Geometry: box with a capillary tube (two solid plates)
-L_x, L_y = 10, 10
+L_x, L_y = 6, 8
 liquid_level = L_y / 4          # initial free-surface height
 tube_xc = L_x / 2
 tube_gap = 1.5                  # inner width of the capillary
 tube_wall = 0.3                 # plate thickness
-tube_y0, tube_y1 = 0.6, 8       # bottom and top ends of the tube
+tube_y0, tube_y1 = 0.6, 0.9*L_y       # bottom and top ends of the tube
 assert tube_y0 < liquid_level < tube_y1, "tube must be partially immersed"
 
-mesh_h = 2                    # coarse mesh size
-maxLevel = 8                    # bisection levels at the interface
+mesh_h = 3                    # coarse mesh size
+maxLevel = 9                   # bisection levels at the interface
 
 Tfinal = 1500
 
@@ -196,7 +200,7 @@ def meniscus_height():
 #%% Mesh
 
 outDirName = os.path.join(
-    os.getcwd(), f"capillaryRise_penaltyParam{penaltyParameter}")
+    os.getcwd(), f"capillaryRise_penaltyParam{penaltyParameter}_smallerSys_largeDt")
 os.makedirs(outDirName, exist_ok=True)
 
 mshFile = os.path.join(outDirName, "capillary.msh")
@@ -231,7 +235,7 @@ if maxLevel > 0:
 
 # Two bisection levels halve the element size.
 altitude_fine = altitude / 2**(maxLevel / 2)
-dt = 0.06 * altitude_fine**2 / (penaltyParameter + nu)
+dt = 0.09 * altitude_fine**2 / (penaltyParameter + nu)
 numSteps = int(Tfinal / dt)
 
 
@@ -280,13 +284,15 @@ cos_theta_wall = (inside_tube * cos_theta_tube
 
 
 #%% Right-hand side forms
+rho = (1 + phi_n)*rho_1/2 + (1 - phi_n)*rho_2/2
+eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
 
 # Momentum increment (the mass term is added with the lumped diagonal).
 vel_form = (
     -dt * ufl.dot(ufl.dot(vel_n, ufl.nabla_grad(vel_n)), velTestFn) * ufl.dx
-    - dt * phi_n * ufl.dot(ufl.grad(mu_n), velTestFn) * ufl.dx
-    - dt * nu * ufl.inner(ufl.grad(vel_n), ufl.grad(velTestFn)) * ufl.dx
-    - dt * penaltyParameter * ufl.div(vel_n) * ufl.div(velTestFn) * ufl.dx
+    - dt * phi_n/rho * ufl.dot(ufl.grad(mu_n), velTestFn) * ufl.dx
+    - dt * eta/rho * ufl.inner(ufl.grad(vel_n), ufl.grad(velTestFn)) * ufl.dx
+    - dt * penaltyParameter/rho * ufl.div(vel_n) * ufl.div(velTestFn) * ufl.dx 
 )
 
 # Phase-field increment.
