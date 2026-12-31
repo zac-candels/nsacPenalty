@@ -66,7 +66,7 @@ tube_y0, tube_y1 = 0.6, 0.9*L_y       # bottom and top ends of the tube
 assert tube_y0 < liquid_level < tube_y1, "tube must be partially immersed"
 
 mesh_h = 3                    # coarse mesh size
-maxLevel = 9                   # bisection levels at the interface
+maxLevel = 8                   # bisection levels at the interface
 
 Tfinal = 1500
 
@@ -198,9 +198,9 @@ def meniscus_height():
 
 
 #%% Mesh
-
+dtFactor = 0.15 #dtFactor = 0.12 is stable.
 outDirName = os.path.join(
-    os.getcwd(), f"capillaryRise_penaltyParam{penaltyParameter}_smallerSys_largeDt")
+    os.getcwd(), f"capillaryRise_dtFactor{dtFactor:.2g}_penaltyParam{penaltyParameter}_smallerSys")
 os.makedirs(outDirName, exist_ok=True)
 
 mshFile = os.path.join(outDirName, "capillary.msh")
@@ -235,7 +235,7 @@ if maxLevel > 0:
 
 # Two bisection levels halve the element size.
 altitude_fine = altitude / 2**(maxLevel / 2)
-dt = 0.09 * altitude_fine**2 / (penaltyParameter + nu)
+dt = dtFactor * altitude_fine**2 / (penaltyParameter + nu)
 numSteps = int(Tfinal / dt)
 
 
@@ -245,12 +245,15 @@ velFnSpace = dune.fem.space.lagrange(
     mesh, order=2, dimRange=2, storage="petsc")
 velNumpySpace = dune.fem.space.lagrange(mesh, order=2, dimRange=2)
 phiFnSpace = dune.fem.space.lagrange(mesh, order=1)
+pfSpace = dune.fem.space.lagrange(mesh, order=1, dimRange = 2)
 vtkSpace = dune.fem.space.lagrange(mesh, order=1, dimRange=3)
 
 velTrialFn = ufl.TrialFunction(velFnSpace)
 velTestFn = ufl.TestFunction(velFnSpace)
 phiTrialFn = ufl.TrialFunction(phiFnSpace)
 phiTestFn = ufl.TestFunction(phiFnSpace)
+pfTrialFn = ufl.TrialFunction(pfSpace)
+pfTestFn = ufl.TestFunction(pfSpace)
 x = ufl.SpatialCoordinate(phiFnSpace)
 
 vel_n = velFnSpace.interpolate((0.0, 0.0), name="vel_n")
@@ -263,6 +266,8 @@ zeroFn = phiFnSpace.zero.copy()
 rhsFnVel = velFnSpace.zero.copy()
 rhs_AC_fn = phiFnSpace.zero.copy()
 rhs_Mu_fn = phiFnSpace.zero.copy()
+zeroPfFn = pfSpace.zero.copy()
+rhsPfFn = pfSpace.zero.copy()
 velLumpFn = velFnSpace.zero.copy(name="vel_lumped_mass")
 
 mass_init = dune.fem.integrate((phi_n + 1) / 2)
@@ -297,20 +302,20 @@ vel_form = (
 
 # Phase-field increment.
 AC_form = (
-    -dt * phiTestFn * ufl.dot(vel_n, ufl.grad(phi_n)) * ufl.dx
-    - dt * M_tilde * phiTestFn * mu_n * ufl.dx
+    -dt * pfTestFn[0] * ufl.dot(vel_n, ufl.grad(phi_n)) * ufl.dx
+    - dt * M_tilde * pfTestFn[0] * mu_n * ufl.dx
     - beta_mass_diff * mass_diff
-    * ufl.sqrt(ufl.dot(ufl.grad(phi_n), ufl.grad(phi_n))) * phiTestFn * ufl.dx
-    - 0.5 * dt**2 * ufl.dot(vel_n, ufl.grad(phiTestFn))
+    * ufl.sqrt(ufl.dot(ufl.grad(phi_n), ufl.grad(phi_n))) * pfTestFn[0] * ufl.dx
+    - 0.5 * dt**2 * ufl.dot(vel_n, ufl.grad(pfTestFn[0]))
     * ufl.dot(vel_n, ufl.grad(phi_n)) * ufl.dx
 )
 
 # Chemical potential, with the contact-angle term on all solid boundaries.
 mu_form = (
-    A * phi_n * (phi_n**2 - 1) * phiTestFn * ufl.dx
-    + kappa * ufl.dot(ufl.grad(phi_n), ufl.grad(phiTestFn)) * ufl.dx
+    A * phi_n * (phi_n**2 - 1) * pfTestFn[1] * ufl.dx
+    + kappa * ufl.dot(ufl.grad(phi_n), ufl.grad(pfTestFn[1])) * ufl.dx
     + kappa / (np.sqrt(2) * interfaceThickness) * cos_theta_wall
-    * (phi_n**2 - 1) * phiTestFn * ufl.ds
+    * (phi_n**2 - 1) * pfTestFn[1] * ufl.ds
 )
 
 
@@ -318,10 +323,12 @@ mu_form = (
 
 velOp = dune.fem.operator.galerkin(
     [vel_form - ufl.dot(velTrialFn, velTestFn) * ufl.dx] + bcVel)
-ACOp = dune.fem.operator.galerkin(
-    AC_form - phiTrialFn * phiTestFn * ufl.dx)
-muOp = dune.fem.operator.galerkin(
-    mu_form - phiTrialFn * phiTestFn * ufl.dx)
+# ACOp = dune.fem.operator.galerkin(
+#     AC_form - phiTrialFn * phiTestFn * ufl.dx)
+# muOp = dune.fem.operator.galerkin(
+#     mu_form - phiTrialFn * phiTestFn * ufl.dx)
+pfOp = dune.fem.operator.galerkin(
+    AC_form + mu_form - ufl.dot(pfTrialFn, pfTestFn) * ufl.dx)
 lumpOp = dune.fem.operator.galerkin(
     1.0 * phiTestFn * ufl.dx - phiTrialFn * phiTestFn * ufl.dx)
 
@@ -330,7 +337,7 @@ lumpOp = dune.fem.operator.galerkin(
 
 # Functions passed to the mesh adaptation.
 all_fns = [vel_n, phi_n, mu_n, zeroVelFn, zeroFn,
-           rhsFnVel, rhs_AC_fn, rhs_Mu_fn, velLumpFn]
+           rhsFnVel, zeroPfFn, rhsPfFn, velLumpFn]
 
 phi_mass = build_lumped_masses()
 
@@ -347,8 +354,9 @@ for n in range(numSteps):
     t += dt
 
     # All right-hand sides use the fields from the previous step.
-    ACOp(zeroFn, rhs_AC_fn)
-    muOp(zeroFn, rhs_Mu_fn)
+    #ACOp(zeroFn, rhs_AC_fn)
+    #muOp(zeroFn, rhs_Mu_fn)
+    pfOp(zeroPfFn, rhsPfFn)
     velOp(zeroVelFn, rhsFnVel)
 
     # Velocity: u_new = u + M^{-1} * increment
@@ -360,8 +368,9 @@ for n in range(numSteps):
     sync(vel_n)
 
     # Phase field and chemical potential.
-    phi_n.as_numpy[:] += rhs_AC_fn.as_numpy / phi_mass
-    mu_n.as_numpy[:] = rhs_Mu_fn.as_numpy / phi_mass
+    r = rhsPfFn.as_numpy.reshape(-1, 2)
+    phi_n.as_numpy[:] += r[:, 0] / phi_mass
+    mu_n.as_numpy[:] = r[:, 1] / phi_mass
 
     if n % 500 == 0:
         xs = phiFnSpace.interpolate(x[0], name="xw").as_numpy

@@ -47,6 +47,10 @@ interfaceThickness = np.sqrt(kappa / A)
 surfTen = 2*np.sqrt(2)/3 * np.sqrt(kappa * A)
 M_tilde = 1
 nu = 0.1
+eta_1 = 1
+eta_2 = eta_1/50
+rho_1 = 1
+rho_2 = rho_1/10
 beta_mass_diff = 0.01
 
 L_x, L_y = 16, 4
@@ -253,12 +257,15 @@ bcVel = [
 
 #%% Right-hand side forms
 
+rho = (1 + phi_n)*rho_1/2 + (1 - phi_n)*rho_2/2
+eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
+
 # Momentum increment (the mass term is added with the lumped diagonal).
 vel_form = (
     -dt * ufl.dot(ufl.dot(vel_n, ufl.nabla_grad(vel_n)), velTestFn) * ufl.dx
-    - dt * phi_n * ufl.dot(ufl.grad(mu_n), velTestFn) * ufl.dx
-    - dt * nu * ufl.inner(ufl.grad(vel_n), ufl.grad(velTestFn)) * ufl.dx
-    - dt * penaltyParameter * ufl.div(vel_n) * ufl.div(velTestFn) * ufl.dx
+    - dt * phi_n/rho * ufl.dot(ufl.grad(mu_n), velTestFn) * ufl.dx
+    - dt * eta/rho * ufl.inner(ufl.grad(vel_n), ufl.grad(velTestFn)) * ufl.dx
+    - dt * penaltyParameter/rho * ufl.div(vel_n) * ufl.div(velTestFn) * ufl.dx 
 )
 
 # Phase-field increment.
