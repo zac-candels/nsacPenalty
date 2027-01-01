@@ -198,7 +198,7 @@ def meniscus_height():
 
 
 #%% Mesh
-dtFactor = 0.15 #dtFactor = 0.12 is stable.
+dtFactor = 0.125 #dtFactor = 0.12 is stable.
 outDirName = os.path.join(
     os.getcwd(), f"capillaryRise_dtFactor{dtFactor:.2g}_penaltyParam{penaltyParameter}_smallerSys")
 os.makedirs(outDirName, exist_ok=True)
