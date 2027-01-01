@@ -30,6 +30,7 @@ from petsc4py import PETSc
 #%% Parameters
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--M", type=float, default=1.0)
 parser.add_argument("--penaltyParameter", type=float, default=1.0)
 parser.add_argument("--thetaDeg", type=float, default=30.0)
 args = parser.parse_args()
@@ -41,20 +42,21 @@ if penaltyParameter <= 0:
 thetaDeg = args.thetaDeg
 theta = args.thetaDeg * np.pi / 180
 R0 = 2
-A = 1.5
-kappa = 0.02
-interfaceThickness = np.sqrt(kappa / A)
-surfTen = 2*np.sqrt(2)/3 * np.sqrt(kappa * A)
-M_tilde = 1
+L_x, L_y = 16, 4
+xc, yc = L_x / 2, R0 - 0.6 * R0
+interfaceThickness = 0.2
+surfTen = 0.072
+
+A = (3 * surfTen) / (2 * np.sqrt(2) * interfaceThickness)
+
+kappa = (3 * surfTen * interfaceThickness) / (2 * np.sqrt(2))
+M_tilde = args.M
 nu = 0.1
 eta_1 = 1
 eta_2 = eta_1/50
 rho_1 = 1
-rho_2 = rho_1/10
+rho_2 = rho_1/2
 beta_mass_diff = 0.01
-
-L_x, L_y = 16, 4
-xc, yc = L_x / 2, R0 - 0.6 * R0
 
 useAMR = True
 if useAMR:
@@ -63,7 +65,7 @@ else:
     Nx, Ny, maxLevel = 120, 40, 0
 
 Tfinal = 1500
-dtFactor = 0.001
+dtFactor = 0.01 # with rho1/rho2 = 2, 0.01 is stable
 
 adaptEvery = 2000   # set to 0 for a static mesh
 outEvery = 1001     # progress line and VTK output
@@ -310,7 +312,7 @@ phi_mass = build_lumped_masses()
 
 outDirName = os.path.join(
     os.getcwd(),
-    f"CA{thetaDeg}")
+    f"test")
 os.makedirs(outDirName, exist_ok=True)
 
 if comm.rank == 0:

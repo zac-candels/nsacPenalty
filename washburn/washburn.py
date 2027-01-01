@@ -33,6 +33,7 @@ from petsc4py import PETSc
 #%% Parameters
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--M", type=float, default=1.0)
 parser.add_argument("--penaltyParameter", type=float, default=1.0)
 parser.add_argument("--thetaTubeDeg", type=float, default=60.0)
 parser.add_argument("--thetaOutDeg", type=float, default=90.0)
@@ -45,15 +46,18 @@ if penaltyParameter <= 0:
 # Contact angles, measured through the liquid (phi = +1)
 cos_theta_tube = np.cos(np.radians(args.thetaTubeDeg))
 cos_theta_out = np.cos(np.radians(args.thetaOutDeg))
-A = 1.5
-kappa = 0.02
-interfaceThickness = np.sqrt(kappa / A)
-M_tilde = 10
+interfaceThickness = 0.2
+surfTen = 0.072
+
+A = (3 * surfTen) / (2 * np.sqrt(2) * interfaceThickness)
+
+kappa = (3 * surfTen * interfaceThickness) / (2 * np.sqrt(2))
+M_tilde = args.M
 nu = 0.1
 eta_1 = 1
 eta_2 = eta_1/50
 rho_1 = 1
-rho_2 = rho_1/10
+rho_2 = rho_1/1
 beta_mass_diff = 0.01
 
 # Geometry: box with a capillary tube (two solid plates)
@@ -198,9 +202,9 @@ def meniscus_height():
 
 
 #%% Mesh
-dtFactor = 0.125 #dtFactor = 0.12 is stable.
+dtFactor = 0.25 #dtFactor = 0.12 is stable.
 outDirName = os.path.join(
-    os.getcwd(), f"capillaryRise_dtFactor{dtFactor:.2g}_penaltyParam{penaltyParameter}_smallerSys")
+    os.getcwd(), "test")#f"capillaryRise_dtFactor{dtFactor:.2g}_penaltyParam{penaltyParameter}_smallerSys")
 os.makedirs(outDirName, exist_ok=True)
 
 mshFile = os.path.join(outDirName, "capillary.msh")
