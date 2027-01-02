@@ -53,7 +53,6 @@ A = (3 * surfTen) / (2 * np.sqrt(2) * interfaceThickness)
 
 kappa = (3 * surfTen * interfaceThickness) / (2 * np.sqrt(2))
 M_tilde = args.M
-nu = 0.1
 eta_1 = 1
 eta_2 = eta_1/50
 rho_1 = 1
@@ -204,7 +203,7 @@ def meniscus_height():
 #%% Mesh
 dtFactor = 0.25 #dtFactor = 0.12 is stable.
 outDirName = os.path.join(
-    os.getcwd(), "test")#f"capillaryRise_dtFactor{dtFactor:.2g}_penaltyParam{penaltyParameter}_smallerSys")
+    os.getcwd(), f"data_M{M_tilde}_dtFactor{dtFactor:.2g}_penaltyParam{penaltyParameter}_smallerSys")
 os.makedirs(outDirName, exist_ok=True)
 
 mshFile = os.path.join(outDirName, "capillary.msh")
@@ -239,7 +238,7 @@ if maxLevel > 0:
 
 # Two bisection levels halve the element size.
 altitude_fine = altitude / 2**(maxLevel / 2)
-dt = dtFactor * altitude_fine**2 / (penaltyParameter + nu)
+dt = dtFactor * altitude_fine**2 / (penaltyParameter )
 numSteps = int(Tfinal / dt)
 
 
@@ -262,7 +261,11 @@ x = ufl.SpatialCoordinate(phiFnSpace)
 
 vel_n = velFnSpace.interpolate((0.0, 0.0), name="vel_n")
 phi_n = phiFnSpace.interpolate(phi_init(x), name="phi_n")
+rho = (1 + phi_n)*rho_1/2 + (1 - phi_n)*rho_2/2
+eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
 mu_n = phiFnSpace.interpolate(0, name="mu_n")
+rhoFn = velFnSpace.interpolate(
+    ufl.as_vector([rho, rho]), name="rho")
 vel3 = vtkSpace.interpolate(dune.ufl.Constant((0, 0, 0)), name="vel")
 
 zeroVelFn = velFnSpace.zero.copy()
@@ -293,8 +296,6 @@ cos_theta_wall = (inside_tube * cos_theta_tube
 
 
 #%% Right-hand side forms
-rho = (1 + phi_n)*rho_1/2 + (1 - phi_n)*rho_2/2
-eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
 
 # Momentum increment (the mass term is added with the lumped diagonal).
 vel_form = (
@@ -368,7 +369,8 @@ for n in range(numSteps):
     rhs = rhsFnVel.as_petsc
     mass = velLumpFn.as_petsc
     velocity = vel_n.as_petsc
-    rhoFn = velFnSpace.interpolate(ufl.as_vector([rho, rho]), name="rho")
+    rhoFn.interpolate(
+    ufl.as_vector([rho, rho]))
     rhs.pointwiseDivide(rhs, velLumpFn.as_petsc)
     rhs.pointwiseDivide(rhs, rhoFn.as_petsc)
     velocity.axpy(1.0, rhs)

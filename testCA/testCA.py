@@ -13,6 +13,9 @@ Run:
 
 import argparse
 import os
+import gc
+import time
+import datetime
 
 os.environ["DUNE_LOG_LEVEL"] = "ERROR"
 
@@ -25,6 +28,16 @@ import dune.alugrid
 from dune.ufl import DirichletBC
 from dune.common import comm
 from petsc4py import PETSc
+import gc
+import time
+import resource
+
+try:
+    import psutil
+    PROCESS = psutil.Process(os.getpid())
+    HAS_PSUTIL = True
+except ImportError:
+    HAS_PSUTIL = False
 
 
 #%% Parameters
@@ -60,12 +73,15 @@ beta_mass_diff = 0.01
 
 useAMR = True
 if useAMR:
-    Nx, Ny, maxLevel = 10, 5, 7
+    Nx, Ny, maxLevel = 8, 2, 7
 else:
     Nx, Ny, maxLevel = 120, 40, 0
 
+if comm.rank == 0:
+    print("Nx = ", Nx, "Ny = ", Ny, "maxlevel = ", maxLevel)
+
 Tfinal = 1500
-dtFactor = 0.01 # with rho1/rho2 = 2, 0.01 is stable
+dtFactor = 0.03 # with rho1/rho2 = 2, 0.03 is stable
 
 adaptEvery = 2000   # set to 0 for a static mesh
 outEvery = 1001     # progress line and VTK output
@@ -91,8 +107,8 @@ def phi_init(xx):
 def adapt_to_interface(phi, functions):
     marker = dune.fem.GridMarker(
         1 - phi**2,
-        refineTolerance=0.2,
-        coarsenTolerance=0.1,
+        refineTolerance=0.1,
+        coarsenTolerance=0.05,
         minLevel=0,
         maxLevel=maxLevel)
     dune.fem.gridAdapt(marker, functions)
@@ -182,6 +198,49 @@ def contact_lines():
             comm.max(float(xz.max()) if len(xz) else -np.inf))
 
 
+#%% Memory monitoring
+
+def get_memory_usage():
+    """Return current process memory usage in MB."""
+
+    if HAS_PSUTIL:
+        mem = PROCESS.memory_info()
+        return mem.rss / (1024**2)
+
+    # Fallback for Linux (ru_maxrss is peak resident memory).
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+
+def memory_report(step, label=""):
+    """Print memory usage on each MPI rank."""
+
+    mem = get_memory_usage()
+
+    if comm.rank == 0:
+        print(
+            f"[MEMORY] Step={step:8d} "
+            f"{label:20s} "
+            f"Memory={mem:10.2f} MB",
+            flush=True
+        )
+
+    return mem
+
+
+def memory_warning(step, threshold=80):
+    """Warn when process memory exceeds a specified threshold in GB."""
+
+    mem = get_memory_usage()
+    mem_gb = mem / 1024
+
+    if mem_gb > threshold:
+        print(
+            f"[WARNING] Rank {comm.rank}: "
+            f"Memory usage is {mem_gb:.2f} GB "
+            f"at step {step}",
+            flush=True
+        )
+
 #%% Mesh
 
 domain = dune.grid.cartesianDomain([0.0, 0.0], [L_x, L_y], [Nx, Ny])
@@ -208,6 +267,7 @@ if maxLevel > 0:
         adapt_to_interface(phi_t, [phi_t])
         phi_t.interpolate(phi_init(xt))
 
+
 if useAMR:
     area_min = (L_x / Nx) * (L_y / Ny) / 2 / 2**maxLevel
     dt = dtFactor * area_min / (penaltyParameter + nu)     # 0.03 * h**2 / (lambda + nu)
@@ -224,6 +284,21 @@ velNumpySpace = dune.fem.space.lagrange(mesh, order=2, dimRange=2)
 phiFnSpace = dune.fem.space.lagrange(mesh, order=1)
 vtkSpace = dune.fem.space.lagrange(mesh, order=1, dimRange=3)
 
+n_vel = int(velFnSpace.size)
+n_phi = int(phiFnSpace.size)
+n_mu = n_phi
+
+total_dofs = n_vel + n_phi + n_mu
+
+if comm.rank == 0:
+    print("\n===== Initial mesh DOF count =====", flush=True)
+    print(f"Velocity (P2, 2 components): {n_vel:,}", flush=True)
+    print(f"Phase field phi (P1):        {n_phi:,}", flush=True)
+    print(f"Chemical potential mu (P1):  {n_mu:,}", flush=True)
+    print("---------------------------------", flush=True)
+    print(f"TOTAL DOFs:                  {total_dofs:,}", flush=True)
+    print("=================================\n", flush=True)
+
 velTrialFn = ufl.TrialFunction(velFnSpace)
 velTestFn = ufl.TestFunction(velFnSpace)
 phiTrialFn = ufl.TrialFunction(phiFnSpace)
@@ -232,7 +307,11 @@ x = ufl.SpatialCoordinate(phiFnSpace)
 
 vel_n = velFnSpace.interpolate((0.0, 0.0), name="vel_n")
 phi_n = phiFnSpace.interpolate(phi_init(x), name="phi_n")
+rho = (1 + phi_n)*rho_1/2 + (1 - phi_n)*rho_2/2
+eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
 mu_n = phiFnSpace.interpolate(0, name="mu_n")
+rhoFn = velFnSpace.interpolate(
+    ufl.as_vector([rho, rho]), name="rho")
 vel3 = vtkSpace.interpolate(dune.ufl.Constant((0, 0, 0)), name="vel")
 
 zeroVelFn = velFnSpace.zero.copy()
@@ -259,8 +338,7 @@ bcVel = [
 
 #%% Right-hand side forms
 
-rho = (1 + phi_n)*rho_1/2 + (1 - phi_n)*rho_2/2
-eta =(1 + phi_n)*eta_1/2 + (1 - phi_n)*eta_2/2
+
 
 # Momentum increment (the mass term is added with the lumped diagonal).
 vel_form = (
@@ -312,7 +390,7 @@ phi_mass = build_lumped_masses()
 
 outDirName = os.path.join(
     os.getcwd(),
-    f"test")
+    f"data_Nx{Nx}_Ny{Ny}_maxLevel{maxLevel}")
 os.makedirs(outDirName, exist_ok=True)
 
 if comm.rank == 0:
@@ -326,6 +404,9 @@ travel = 0.0
 lastAdapt = 0
 for n in range(numSteps):
 
+    # if n % 100 == 0:
+    #     memory_report(n, "Before timestep")
+
     t += dt
 
     # All right-hand sides use the fields from the previous step.
@@ -337,7 +418,8 @@ for n in range(numSteps):
     rhs = rhsFnVel.as_petsc
     mass = velLumpFn.as_petsc
     velocity = vel_n.as_petsc
-    rhoFn = velFnSpace.interpolate(ufl.as_vector([rho, rho]), name="rho")
+    rhoFn.interpolate(
+    ufl.as_vector([rho, rho]))
     rhs.pointwiseDivide(rhs, velLumpFn.as_petsc)
     rhs.pointwiseDivide(rhs, rhoFn.as_petsc)
     velocity.axpy(1.0, rhs)
@@ -357,14 +439,25 @@ for n in range(numSteps):
     umax = comm.max(float(np.abs(U).max(initial=0.0)))
     travel += np.sqrt(2)*umax * dt # upper distance on distance moved by interface
 
-    if n == 0 or travel > 0.1 or n - lastAdapt >= 1000:
+    if n == 0 or travel > 0.2 or n - lastAdapt >= 2000:
+
+        #memory_report(n, "Before adaptation")
+
         adapt_to_interface(phi_n, all_fns)
+
         sync(vel_n)
+
         phi_mass = build_lumped_masses()
+
         travel = 0.0
         lastAdapt = n
+
+        #gc.collect()
+
+        #memory_report(n, "After adaptation")
+
         if comm.rank == 0:
-            print("Refinement event")
+            print("Refinement event", flush=True)
 
     if n % outEvery == 0:
         vel3.interpolate(ufl.as_vector([vel_n[0], vel_n[1], 0]))
